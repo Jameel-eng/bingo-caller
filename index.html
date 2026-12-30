@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bingo Caller</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 16px; min-height: 100vh;
+    font-family: system-ui, -apple-system, sans-serif;
+    background: #14213d; color: #fff; text-align: center;
+  }
+  main { max-width: 520px; margin: 0 auto; }
+  h1 { margin: 8px 0 16px; font-size: 1.5rem; }
+  #ball {
+    width: min(60vw, 240px); aspect-ratio: 1; margin: 0 auto 12px;
+    border-radius: 50%; background: #fca311; color: #14213d;
+    display: flex; align-items: center; justify-content: center;
+    font-size: min(22vw, 90px); font-weight: 800;
+  }
+  #status { min-height: 1.4em; margin: 0 0 12px; opacity: .8; }
+  button, select {
+    font: inherit; border: 0; border-radius: 12px; padding: 12px 16px; cursor: pointer;
+  }
+  button:disabled { opacity: .4; cursor: default; }
+  #next { width: 100%; font-size: 1.6rem; font-weight: 700; background: #fff; color: #14213d; padding: 18px; }
+  .row { display: flex; gap: 8px; margin-top: 8px; }
+  .row > * { flex: 1; background: #2b3a5c; color: #fff; }
+  #board { display: grid; grid-template-columns: repeat(10, 1fr); gap: 4px; margin-top: 20px; }
+  #board span { padding: 6px 0; border-radius: 6px; background: #223156; color: #7f8bad; font-size: .9rem; }
+  #board span.called { background: #fca311; color: #14213d; font-weight: 700; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Bingo Caller</h1>
+  <div id="ball" aria-live="polite">–</div>
+  <p id="status"></p>
+  <button id="next">Next number</button>
+  <div class="row">
+    <button id="repeat">Say again</button>
+    <button id="voice"></button>
+  </div>
+  <div class="row">
+    <select id="size" aria-label="Numbers in the game">
+      <option value="75">Numbers 1–75</option>
+      <option value="90">Numbers 1–90</option>
+    </select>
+    <button id="newGame">New game</button>
+  </div>
+  <div id="board"></div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const KEY = 'bingo-caller';
+let state, voiceOn = true;
+
+// Unbiased random integer from 0 to n-1
+function randomInt(n) {
+  const limit = Math.floor(2 ** 32 / n) * n;
+  const buf = new Uint32Array(1);
+  do { crypto.getRandomValues(buf); } while (buf[0] >= limit);
+  return buf[0] % n;
+}
+
+// Every number goes into the deck once and is removed when called,
+// so a number cannot come up twice in the same game.
+function newGame(max) {
+  const deck = Array.from({ length: max }, (_, i) => i + 1);
+  for (let i = deck.length - 1; i > 0; i--) {
+    const j = randomInt(i + 1);
+    [deck[i], deck[j]] = [deck[j], deck[i]];
+  }
+  state = { max, deck, called: [] };
+  save();
+  render();
+}
+
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(state)); } catch {}
+}
+
+function load() {
+  try {
+    const s = JSON.parse(localStorage.getItem(KEY));
+    if (s && [75, 90].includes(s.max) && s.deck.length + s.called.length === s.max) return s;
+  } catch {}
+  return null;
+}
+
+function say(n) {
+  if (!voiceOn || !n || !window.speechSynthesis) return;
+  speechSynthesis.cancel();
+  // For two-digit numbers, say the digits too: "42. 4, 2."
+  const text = n > 9 ? `${n}. ${String(n).split('').join(', ')}.` : `${n}.`;
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = 'en-US';
+  u.rate = 0.85;
+  speechSynthesis.speak(u);
+}
+
+function render() {
+  const last = state.called.at(-1);
+  $('ball').textContent = last ?? '–';
+  $('status').textContent =
+    !last ? 'Press "Next number" to start' :
+    !state.deck.length ? 'All numbers have been called' :
+    `${state.called.length} of ${state.max} called` +
+      (state.called.length > 1 ? ` · previous: ${state.called.at(-2)}` : '');
+  $('next').disabled = !state.deck.length;
+  $('repeat').disabled = !last;
+  $('voice').textContent = voiceOn ? 'Voice: on' : 'Voice: off';
+  $('size').value = state.max;
+
+  const called = new Set(state.called);
+  $('board').replaceChildren(...Array.from({ length: state.max }, (_, i) => {
+    const cell = document.createElement('span');
+    cell.textContent = i + 1;
+    if (called.has(i + 1)) cell.className = 'called';
+    return cell;
+  }));
+}
+
+const gameRunning = () => state.called.length > 0 && state.deck.length > 0;
+
+$('next').onclick = () => {
+  if (!state.deck.length) return;
+  const n = state.deck.pop();
+  state.called.push(n);
+  save();
+  render();
+  say(n);
+};
+$('repeat').onclick = () => say(state.called.at(-1));
+$('voice').onclick = () => {
+  voiceOn = !voiceOn;
+  if (!voiceOn) window.speechSynthesis?.cancel();
+  render();
+};
+$('newGame').onclick = () => {
+  if (gameRunning() && !confirm('Start a new game? Called numbers will be cleared.')) return;
+  newGame(Number($('size').value));
+};
+$('size').onchange = () => {
+  if (gameRunning() && !confirm('Changing this starts a new game. Continue?')) {
+    $('size').value = state.max;
+    return;
+  }
+  newGame(Number($('size').value));
+};
+
+state = load();
+if (state) render(); else newGame(75);
+</script>
+</body>
+</html>
